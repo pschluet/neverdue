@@ -30,6 +30,8 @@ export const httpApi: Api = {
     void (await call('POST', `/admin/users/${encodeURIComponent(sub)}/link`, { partner })),
   adminUnlinkUser: async (sub, keeper) =>
     void (await call('DELETE', `/admin/users/${encodeURIComponent(sub)}/link`, { keeper })),
+  getLibrary: () => call('GET', '/library'),
+  setLibrary: async (id) => void (await call('PUT', '/library', { id })),
   getLoans: () => call('GET', '/loans'),
   addAccount: async (input) => (await call<{ account: never }>('POST', '/accounts', input)).account,
   updateAccount: async (id, patch) =>

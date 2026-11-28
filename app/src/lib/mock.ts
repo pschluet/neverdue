@@ -3,6 +3,7 @@ import type {
   AdminUser,
   Api,
   Auth,
+  Library,
   Loan,
   Prefs,
   PushService,
@@ -38,9 +39,24 @@ const loan = (
   ...extra,
 });
 
+const MOCK_LIBRARIES: Library[] = [
+  { id: 'aclibrary', name: 'Alameda County Library' },
+  { id: 'chipublib', name: 'Chicago Public Library' },
+  { id: 'palatinelibrary', name: 'Palatine Library District' },
+  { id: 'seattle', name: 'The Seattle Public Library' },
+  { id: 'tpl', name: 'Toronto Public Library' },
+  ...Array.from({ length: 60 }, (_, i) => ({
+    id: `demo${i}`,
+    name: `Demo County Library ${i + 1}`,
+  })),
+];
+
 /** In-memory fake backend so the UI can be developed and demoed without AWS. */
 export function createMockServices(): Services {
   let user: string | null = null;
+  // `?nolibrary` in the URL starts like a brand-new user: no library, no cards.
+  const fresh = new URLSearchParams(globalThis.location?.search).has('nolibrary');
+  let libraryId: string | null = fresh ? null : 'palatinelibrary';
   const accounts: Account[] = [
     {
       id: 'a1',
@@ -84,6 +100,10 @@ export function createMockServices(): Services {
     loan('a2', 5, 'Dragons Love Tacos', 'Adam Rubin', 9),
     loan('a1', 6, 'Project Hail Mary', 'Andy Weir', 17, { renewable: false }),
   ];
+  if (fresh) {
+    accounts.length = 0;
+    loans = [];
+  }
   let prefs: Prefs | null = null;
   const defaults: Prefs = {
     triggers: { overdue: true, daysBefore: null, onDueDate: false, fees: false },
@@ -196,6 +216,19 @@ export function createMockServices(): Services {
         u.cardCount = u.sub === keeper ? total : 0;
         u.linkedWith = null;
       }
+      await wait(0);
+    },
+    getLibrary: () =>
+      wait({
+        selected: MOCK_LIBRARIES.find((l) => l.id === libraryId) ?? null,
+        libraries: MOCK_LIBRARIES,
+        locked: accounts.length > 0,
+      }),
+    setLibrary: async (id) => {
+      if (accounts.length > 0 && id !== libraryId) {
+        throw new Error('Remove your cards before switching libraries');
+      }
+      libraryId = id;
       await wait(0);
     },
     getLoans: () => wait({ accounts: structuredClone(accounts), loans: structuredClone(loans) }),

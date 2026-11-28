@@ -1,14 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CheckIcon, ChevronDownIcon } from './Icons';
+import { opensAbove } from './popover';
 
 export interface SelectOption<T extends string | number> {
   value: T;
   label: string;
 }
-
-/** Room kept clear at the bottom of the viewport for the floating tab bar. */
-const BOTTOM_RESERVE = 110;
-const MAX_LIST_HEIGHT = 280;
 
 /**
  * A glass-styled dropdown replacing the native <select>. It follows the WAI-ARIA "select-only
@@ -48,12 +45,7 @@ export function Select<T extends string | number>({
   const current = options.find((o) => o.value === value);
 
   const show = () => {
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect) {
-      const wanted = Math.min(MAX_LIST_HEIGHT, options.length * 44 + 12);
-      const below = window.innerHeight - BOTTOM_RESERVE - rect.bottom;
-      setAbove(below < wanted && rect.top > below);
-    }
+    setAbove(opensAbove(triggerRef.current, options.length));
     setActive(selectedIndex);
     setOpen(true);
   };

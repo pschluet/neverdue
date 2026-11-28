@@ -8,6 +8,7 @@ export const createQueryClient = () =>
 export const keys = {
   me: ['me'],
   loans: ['loans'],
+  library: ['library'],
   adminUsers: ['admin', 'users'],
   prefs: ['prefs'],
 } as const;
@@ -19,3 +20,5 @@ export const useAdminUsers = (api: Api) =>
   useQuery({ queryKey: keys.adminUsers, queryFn: () => api.adminListUsers() });
 export const usePrefs = (api: Api) =>
   useQuery({ queryKey: keys.prefs, queryFn: () => api.getPrefs() });
+export const useLibrary = (api: Api) =>
+  useQuery({ queryKey: keys.library, queryFn: () => api.getLibrary() });

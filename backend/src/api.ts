@@ -6,11 +6,17 @@ import type {
 import { ulid } from 'ulid';
 import { z } from 'zod';
 import { type CredentialStore, SsmCredentialStore } from './lib/credentials.js';
-import { DynamoRepo, type Repo } from './lib/db.js';
-import { createLibraryClient } from './lib/library/client.js';
+import { DynamoRepo, type Repo, libraryFor } from './lib/db.js';
+import {
+  DEFAULT_LIBRARY,
+  type LibraryProbe,
+  fetchLibraryList,
+  probeLibrary,
+} from './lib/library/catalog.js';
+import { LIBRARY_ID, createLibraryClient } from './lib/library/client.js';
 import { LinkError, dataOwner, linkUsers, moveCards, unlinkUsers } from './lib/links.js';
 import { storeSnapshot } from './lib/refresh.js';
-import { type LibraryClient, LoginError, DEFAULT_PREFS } from './lib/types.js';
+import { type Library, type LibraryClient, LoginError, DEFAULT_PREFS } from './lib/types.js';
 import { CognitoUserDirectory, UserExistsError, type UserDirectory } from './lib/users.js';
 
 export interface ApiDeps {
@@ -21,7 +27,15 @@ export interface ApiDeps {
   /** Emails (any case) allowed to use /api/admin/*. */
   adminEmails: string[];
   /** Fire-and-forget invocation of the scraper Lambda. */
-  invokeScraper(payload: { sub: string; accountId?: string }): Promise<void>;
+  invokeScraper(payload: {
+    sub?: string;
+    accountId?: string;
+    catalogOnly?: boolean;
+  }): Promise<void>;
+  /** Fetches the library list, leaving out the given ids; replaceable in tests. */
+  fetchLibraryList?: (excluded: string[]) => Promise<Library[]>;
+  /** Checks whether one library still exists; replaceable in tests. */
+  probeLibrary?: (libraryId: string) => Promise<LibraryProbe>;
   now?: () => Date;
 }
 
@@ -63,6 +77,7 @@ const inviteInput = z.object({ email: z.string().trim().toLowerCase().email().ma
 const userPatch = z.object({ enabled: z.boolean() });
 const linkInput = z.object({ partner: z.string().min(1).max(64) });
 const unlinkInput = z.object({ keeper: z.string().min(1).max(64) });
+const libraryInput = z.object({ id: z.string().regex(LIBRARY_ID) });
 const renewInput = z.object({ checkoutIds: z.array(z.string().min(1)).min(1).max(100) });
 
 const json = (statusCode: number, body: unknown): APIGatewayProxyStructuredResultV2 => ({
@@ -75,9 +90,9 @@ const notFound = () => json(404, { error: 'Not found' });
 export function createApi(deps: ApiDeps) {
   const now = () => (deps.now ?? (() => new Date()))();
 
-  async function validateLogin(username: string, pin: string) {
+  async function validateLogin(username: string, pin: string, libraryId: string) {
     try {
-      return { session: await deps.library.login({ username, pin }) };
+      return { session: await deps.library.login({ username, pin }, libraryId) };
     } catch (e) {
       if (e instanceof LoginError && e.kind === 'bad-credentials') {
         return { error: json(400, { error: e.message }) };
@@ -228,7 +243,9 @@ export function createApi(deps: ApiDeps) {
       if (!id && method === 'POST') {
         const p = accountInput.safeParse(body);
         if (!p.success) return bad(p.error);
-        const login = await validateLogin(p.data.username, p.data.pin);
+        const libraryId = await libraryFor(deps.repo, owner);
+        if (!libraryId) return json(400, { error: 'Choose your library first' });
+        const login = await validateLogin(p.data.username, p.data.pin, libraryId);
         if (login.error) return login.error;
         const accountId = ulid();
         await deps.creds.put(owner, accountId, { username: p.data.username, pin: p.data.pin });
@@ -258,7 +275,11 @@ export function createApi(deps: ApiDeps) {
           if (!p.success) return bad(p.error);
           if (p.data.pin !== undefined) {
             const current = await deps.creds.get(owner, id);
-            const login = await validateLogin(current.username, p.data.pin);
+            const login = await validateLogin(
+              current.username,
+              p.data.pin,
+              (await libraryFor(deps.repo, owner)) ?? DEFAULT_LIBRARY.id,
+            );
             if (login.error) return login.error;
             await deps.creds.put(owner, id, { username: current.username, pin: p.data.pin });
           }
@@ -287,7 +308,12 @@ export function createApi(deps: ApiDeps) {
               .map((l) => l.checkoutId),
           );
           if (!p.data.checkoutIds.every((c) => owned.has(c))) return notFound();
-          const login = await validateLogin(...(await creds(owner, id)));
+          const [username, pin] = await creds(owner, id);
+          const login = await validateLogin(
+            username,
+            pin,
+            (await libraryFor(deps.repo, owner)) ?? DEFAULT_LIBRARY.id,
+          );
           if (login.error) return login.error;
           const results = await login.session.renew(p.data.checkoutIds);
           try {
@@ -297,6 +323,64 @@ export function createApi(deps: ApiDeps) {
           }
           return json(200, { results });
         }
+      }
+    }
+
+    if (root === 'library' && !id) {
+      if (method === 'GET') {
+        let libraries = (await deps.repo.getLibraryCatalog())?.libraries;
+        if (!libraries) {
+          // First ever load: fetch the list now instead of waiting for the daily job.
+          try {
+            libraries = await (deps.fetchLibraryList ?? ((x) => fetchLibraryList(fetch, x)))(
+              await deps.repo.getExcludedLibraries(),
+            );
+            await deps.repo.putLibraryCatalog({ libraries, fetchedAt: now().toISOString() });
+          } catch {
+            libraries = [DEFAULT_LIBRARY];
+          }
+        }
+        const [libraryId, cards] = await Promise.all([
+          libraryFor(deps.repo, owner),
+          deps.repo.listAccounts(owner),
+        ]);
+        const selected = libraryId
+          ? (libraries.find((l) => l.id === libraryId) ?? { id: libraryId, name: libraryId })
+          : null;
+        return json(200, { selected, libraries, locked: cards.length > 0 });
+      }
+      if (method === 'PUT') {
+        const p = libraryInput.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const libraries = (await deps.repo.getLibraryCatalog())?.libraries ?? [DEFAULT_LIBRARY];
+        if (p.data.id !== DEFAULT_LIBRARY.id && !libraries.some((l) => l.id === p.data.id)) {
+          return json(400, { error: 'Unknown library' });
+        }
+        const [current, cards] = await Promise.all([
+          libraryFor(deps.repo, owner),
+          deps.repo.listAccounts(owner),
+        ]);
+        if (cards.length > 0 && current !== p.data.id) {
+          return json(409, { error: 'Remove your cards before switching libraries' });
+        }
+        // Check the library when it's picked (not the whole list up front, which gets us blocked).
+        // A dead one is excluded for everyone; an unclear result never excludes anything.
+        const changing = current !== p.data.id;
+        if (changing && (await (deps.probeLibrary ?? probeLibrary)(p.data.id)) === 'dead') {
+          await deps.repo.addExcludedLibrary(p.data.id);
+          const catalog = await deps.repo.getLibraryCatalog();
+          if (catalog) {
+            await deps.repo.putLibraryCatalog({
+              ...catalog,
+              libraries: catalog.libraries.filter((l) => l.id !== p.data.id),
+            });
+          }
+          return json(410, {
+            error: 'That library is no longer available, so it has been removed from the list.',
+          });
+        }
+        await deps.repo.putLibrary(owner, p.data.id);
+        return json(200, { ok: true });
       }
     }
 

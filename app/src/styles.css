@@ -472,6 +472,37 @@ label,
 .select-hint {
   display: block;
 }
+.library-picker {
+  /* Each glass card is its own stacking context, so lift this one above the cards below it or
+     the open list would be painted over by them. Stays under the tab bar (z-index 10). */
+  position: relative;
+  z-index: 5;
+}
+.combobox-input {
+  padding-right: 40px;
+}
+.combobox-input:focus {
+  outline: none;
+  border-color: var(--tint);
+  box-shadow: 0 0 0 3px var(--hover);
+}
+.combobox-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.combobox-chevron {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  margin-top: 2px;
+  transform: translateY(-50%);
+  color: var(--text-2);
+  pointer-events: none;
+}
+.select-empty {
+  padding: 12px;
+  font-size: 0.9rem;
+}
 .switch-row {
   display: flex;
   justify-content: space-between;

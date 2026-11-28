@@ -43,8 +43,19 @@ export interface LibrarySession {
 }
 
 export interface LibraryClient {
-  /** Signs in; throws LoginError on bad credentials. */
-  login(creds: Credentials): Promise<LibrarySession>;
+  /** Signs in to the given library (its BiblioCommons subdomain); throws LoginError on bad credentials. */
+  login(creds: Credentials, libraryId: string): Promise<LibrarySession>;
+}
+
+/** A BiblioCommons library: `id` is both its web subdomain and its gateway id. */
+export interface Library {
+  id: string;
+  name: string;
+}
+
+export interface LibraryCatalog {
+  libraries: Library[];
+  fetchedAt: string;
 }
 
 export class LoginError extends Error {
