@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import {
+  fetchLibraryList,
+  labelDuplicates,
+  parseLibraryList,
+  probeLibrary,
+} from '../src/lib/library/catalog.js';
 import { createLibraryClient } from '../src/lib/library/client.js';
 import { LoginError } from '../src/lib/types.js';
 
@@ -103,7 +109,10 @@ function fakeFetch(opts: { loginOk?: boolean; loginBody?: string; renew?: unknow
 describe('library client', () => {
   it('logs in and reads checkouts and fees', async () => {
     const { f, calls } = fakeFetch();
-    const session = await createLibraryClient(f).login({ username: 'u', pin: 'p' });
+    const session = await createLibraryClient(f).login(
+      { username: 'u', pin: 'p' },
+      'palatinelibrary',
+    );
     const loans = await session.getCheckouts();
     expect(loans).toHaveLength(2);
     expect(loans.find((l) => l.checkoutId === 'c1')).toMatchObject({
@@ -124,18 +133,18 @@ describe('library client', () => {
 
   it('reports a wrong PIN as bad-credentials', async () => {
     const { f } = fakeFetch({ loginOk: false });
-    await expect(createLibraryClient(f).login({ username: 'u', pin: 'bad' })).rejects.toMatchObject(
-      {
-        name: 'LoginError',
-        kind: 'bad-credentials',
-      },
-    );
+    await expect(
+      createLibraryClient(f).login({ username: 'u', pin: 'bad' }, 'palatinelibrary'),
+    ).rejects.toMatchObject({
+      name: 'LoginError',
+      kind: 'bad-credentials',
+    });
   });
 
   it('reports other login failures as unavailable', async () => {
     const { f } = fakeFetch({ loginOk: false, loginBody: 'An error occurred' });
     const err = await createLibraryClient(f)
-      .login({ username: 'u', pin: 'p' })
+      .login({ username: 'u', pin: 'p' }, 'palatinelibrary')
       .catch((e) => e);
     expect(err).toBeInstanceOf(LoginError);
     expect(err.kind).toBe('unavailable');
@@ -157,7 +166,10 @@ describe('library client', () => {
         ],
       },
     });
-    const session = await createLibraryClient(f).login({ username: 'u', pin: 'p' });
+    const session = await createLibraryClient(f).login(
+      { username: 'u', pin: 'p' },
+      'palatinelibrary',
+    );
     const results = await session.renew(['c1', 'c2', 'c3']);
     expect(results[0]).toEqual({
       checkoutId: 'c1',
@@ -184,10 +196,120 @@ describe('library client', () => {
     const session = await createLibraryClient((async (u: string, i?: RequestInit) =>
       String(u).includes('/checkouts?')
         ? Response.json({ unexpected: true })
-        : f(u, i)) as typeof fetch).login({
-      username: 'u',
-      pin: 'p',
-    });
+        : f(u, i)) as typeof fetch).login({ username: 'u', pin: 'p' }, 'palatinelibrary');
     await expect(session.getCheckouts()).rejects.toThrow();
+  });
+});
+
+it("signs in and reads data on the chosen library's domains", async () => {
+  const { f, calls } = fakeFetch();
+  const session = await createLibraryClient(f).login({ username: 'u', pin: 'p' }, 'aclibrary');
+  await session.getCheckouts();
+  expect(calls[0]?.url).toBe('https://aclibrary.bibliocommons.com/user/login');
+  expect(
+    calls.some((c) => c.url.startsWith('https://aclibrary.bibliocommons.com/v2/checkedout')),
+  ).toBe(true);
+  expect(
+    calls.some((c) =>
+      c.url.startsWith('https://gateway.bibliocommons.com/v2/libraries/aclibrary/checkouts?'),
+    ),
+  ).toBe(true);
+});
+
+it('refuses a library id that is not a plain subdomain', async () => {
+  const { f, calls } = fakeFetch();
+  await expect(
+    createLibraryClient(f).login({ username: 'u', pin: 'p' }, 'evil.com/x'),
+  ).rejects.toMatchObject({ name: 'LoginError' });
+  expect(calls).toHaveLength(0);
+});
+
+describe('library catalog', () => {
+  const option = (id: string, name: string) => `<option value="${id}">${name}</option>`;
+  const page = (extra: string[] = []) =>
+    `<select id="library_select">${[
+      option('palatinelibrary', 'Palatine Library District'),
+      option('topeka', 'Topeka &amp; Shawnee County'),
+      option('bad id', 'Nope'),
+      option('Evil.com', 'Nope'),
+      ...Array.from({ length: 120 }, (_, i) => option(`lib${i}`, `Library ${i}`)),
+      ...extra,
+    ].join('\n')}</select>`;
+
+  it('parses options, decodes entities and drops ids that are not subdomains', () => {
+    const list = parseLibraryList(page());
+    expect(list).toContainEqual({ id: 'topeka', name: 'Topeka & Shawnee County' });
+    expect(list.some((l) => l.id === 'bad id' || l.id === 'Evil.com')).toBe(false);
+  });
+
+  it('shows the subdomain only where names repeat', () => {
+    expect(
+      labelDuplicates([
+        { id: 'a', name: 'Same' },
+        { id: 'b', name: 'Same' },
+        { id: 'c', name: 'Other' },
+      ]),
+    ).toEqual([
+      { id: 'c', name: 'Other' },
+      { id: 'a', name: 'Same (a)' },
+      { id: 'b', name: 'Same (b)' },
+    ]);
+  });
+
+  const listFetch = (html: string, status = 200) =>
+    (async () => new Response(html, { status })) as unknown as typeof fetch;
+
+  it('leaves out excluded libraries, but never Palatine', async () => {
+    const list = await fetchLibraryList(listFetch(page()), ['lib1', 'lib2', 'palatinelibrary']);
+    const ids = list.map((l) => l.id);
+    expect(ids).not.toContain('lib1');
+    expect(ids).not.toContain('lib2');
+    expect(ids).toEqual(expect.arrayContaining(['lib0', 'lib3', 'palatinelibrary']));
+  });
+
+  it('adds Palatine if the page lacks it, and makes one request in total', async () => {
+    let calls = 0;
+    const html = page().replace(option('palatinelibrary', 'Palatine Library District'), '');
+    const f = (async () => (calls++, new Response(html))) as unknown as typeof fetch;
+    const list = await fetchLibraryList(f);
+    expect(list.some((l) => l.id === 'palatinelibrary')).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it('refuses a failed or short page, so a bad fetch never replaces the cache', async () => {
+    await expect(fetchLibraryList(listFetch('<select></select>'))).rejects.toThrow();
+    await expect(fetchLibraryList(listFetch(page(), 503))).rejects.toThrow();
+  });
+});
+
+describe('probeLibrary', () => {
+  const status = (n: number) =>
+    (async () => new Response('', { status: n })) as unknown as typeof fetch;
+
+  it('calls a library dead only on 404 or 410', async () => {
+    expect(await probeLibrary('x', status(404))).toBe('dead');
+    expect(await probeLibrary('x', status(410))).toBe('dead');
+  });
+
+  it('calls a library alive on 401, and never dead on blocks, errors or timeouts', async () => {
+    expect(await probeLibrary('x', status(401))).toBe('alive');
+    for (const n of [200, 403, 429, 500, 503])
+      expect(await probeLibrary('x', status(n))).toBe('unknown');
+    const boom = (async () => {
+      throw new Error('timeout');
+    }) as unknown as typeof fetch;
+    expect(await probeLibrary('x', boom)).toBe('unknown');
+  });
+
+  it('checks the chosen library on its own gateway id, and never Palatine', async () => {
+    const urls: string[] = [];
+    const f = (async (u: string) => (
+      urls.push(u),
+      new Response('', { status: 401 })
+    )) as unknown as typeof fetch;
+    await probeLibrary('aclibrary', f);
+    expect(urls[0]).toContain('/v2/libraries/aclibrary/');
+    await probeLibrary('palatinelibrary', f);
+    expect(urls).toHaveLength(1);
   });
 });

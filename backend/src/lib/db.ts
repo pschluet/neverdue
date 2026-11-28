@@ -8,7 +8,7 @@ import {
   PutCommand,
   QueryCommand,
 } from '@aws-sdk/lib-dynamodb';
-import type { LibraryAccount, Loan, Prefs, PushSub } from './types.js';
+import type { LibraryAccount, LibraryCatalog, Loan, Prefs, PushSub } from './types.js';
 
 export interface UserState {
   lastManualRefreshAt?: string;
@@ -30,7 +30,7 @@ export interface Link {
 
 /**
  * Every method takes the owner's `sub` first and every key is built from it, so a call can
- * only ever reach that user's records.
+ * only ever reach that user's records. The one exception is the shared library catalog.
  */
 export interface Repo {
   listAccounts(sub: string): Promise<LibraryAccount[]>;
@@ -55,8 +55,27 @@ export interface Repo {
   listSubs(sub: string): Promise<PushSub[]>;
   putSub(sub: string, s: PushSub): Promise<void>;
   deleteSub(sub: string, endpoint: string): Promise<void>;
+  /** The library (BiblioCommons subdomain) this user's cards belong to. */
+  getLibrary(sub: string): Promise<string | undefined>;
+  putLibrary(sub: string, libraryId: string): Promise<void>;
+  /** The one record not owned by a user: the cached list of libraries a user can pick from. */
+  getLibraryCatalog(): Promise<LibraryCatalog | undefined>;
+  putLibraryCatalog(catalog: LibraryCatalog): Promise<void>;
+  /** Library ids found dead when someone picked them; kept out of the list for everyone. */
+  getExcludedLibraries(): Promise<string[]>;
+  addExcludedLibrary(libraryId: string): Promise<void>;
   /** Deletes every record the user owns. */
   deleteUser(sub: string): Promise<void>;
+}
+
+/**
+ * The library an owner's cards sign in to. Cards made before libraries could be chosen are all
+ * Palatine cards, so an owner with cards but no choice recorded resolves to Palatine.
+ */
+export async function libraryFor(repo: Repo, owner: string): Promise<string | undefined> {
+  const chosen = await repo.getLibrary(owner);
+  if (chosen) return chosen;
+  return (await repo.listAccounts(owner)).length > 0 ? 'palatinelibrary' : undefined;
 }
 
 const subKey = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
@@ -147,6 +166,26 @@ export class MemoryRepo implements Repo {
   }
   async deleteSub(sub: string, endpoint: string) {
     this.items.delete(this.key(sub, `PUSHSUB#${subKey(endpoint)}`));
+  }
+  async getLibrary(sub: string) {
+    return this.scan<{ id: string }>(sub, 'LIBRARY')[0]?.v.id;
+  }
+  async putLibrary(sub: string, libraryId: string) {
+    this.put(sub, 'LIBRARY', { id: libraryId });
+  }
+  private catalog?: LibraryCatalog;
+  async getLibraryCatalog() {
+    return this.catalog && structuredClone(this.catalog);
+  }
+  async putLibraryCatalog(c: LibraryCatalog) {
+    this.catalog = structuredClone(c);
+  }
+  private excluded = new Set<string>();
+  async getExcludedLibraries() {
+    return [...this.excluded];
+  }
+  async addExcludedLibrary(libraryId: string) {
+    this.excluded.add(libraryId);
   }
   async deleteUser(sub: string) {
     for (const x of this.scan(sub, '')) this.items.delete(this.key(sub, x.sk));
@@ -332,6 +371,42 @@ export class DynamoRepo implements Repo {
   }
   async deleteSub(sub: string, endpoint: string) {
     await this.del(sub, `PUSHSUB#${subKey(endpoint)}`);
+  }
+  async getLibrary(sub: string) {
+    return (await this.get<{ id: string }>(sub, 'LIBRARY'))?.id;
+  }
+  async putLibrary(sub: string, libraryId: string) {
+    await this.put(sub, 'LIBRARY', { id: libraryId });
+  }
+  async getLibraryCatalog() {
+    const r = await this.doc.send(
+      new GetCommand({ TableName: this.table, Key: { pk: 'CATALOG', sk: 'LIBRARIES' } }),
+    );
+    return r.Item?.data as LibraryCatalog | undefined;
+  }
+  async putLibraryCatalog(catalog: LibraryCatalog) {
+    await this.doc.send(
+      new PutCommand({
+        TableName: this.table,
+        Item: { pk: 'CATALOG', sk: 'LIBRARIES', data: catalog },
+      }),
+    );
+  }
+  async getExcludedLibraries() {
+    const r = await this.doc.send(
+      new GetCommand({ TableName: this.table, Key: { pk: 'CATALOG', sk: 'EXCLUDED' } }),
+    );
+    return ((r.Item?.data as { ids?: string[] } | undefined)?.ids ?? []) as string[];
+  }
+  async addExcludedLibrary(libraryId: string) {
+    const ids = new Set(await this.getExcludedLibraries());
+    ids.add(libraryId);
+    await this.doc.send(
+      new PutCommand({
+        TableName: this.table,
+        Item: { pk: 'CATALOG', sk: 'EXCLUDED', data: { ids: [...ids].sort() } },
+      }),
+    );
   }
   async deleteUser(sub: string) {
     const items = await this.query(sub, '');

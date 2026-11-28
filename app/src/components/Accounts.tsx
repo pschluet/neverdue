@@ -1,6 +1,9 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { formatAgo } from '../lib/loans';
+import { keys, useLibrary } from '../lib/queries';
 import type { Account, Api, LoansResponse } from '../types';
+import { Combobox } from './Combobox';
 
 export function Accounts({
   data,
@@ -12,11 +15,14 @@ export function Accounts({
   reload: () => Promise<void>;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const library = useLibrary(api);
   const run = async (fn: () => Promise<unknown>) => {
     setError(null);
     try {
       await fn();
-      await reload();
+      // Adding or removing a card changes whether the library can still be switched.
+      await Promise.all([reload(), queryClient.invalidateQueries({ queryKey: keys.library })]);
       return true;
     } catch (e) {
       setError((e as Error).message);
@@ -24,12 +30,39 @@ export function Accounts({
     }
   };
 
+  const chosen = library.data?.selected ?? null;
+
   return (
     <section>
       <h2>Library cards</h2>
-      <p className="muted small-text">
-        Card numbers and PINs are stored encrypted and are never shown again.
-      </p>
+      {library.data ? (
+        <div className="glass card stack library-picker">
+          <Combobox
+            label="Your library"
+            placeholder="Search for your library"
+            value={chosen?.id ?? null}
+            options={library.data.libraries.map((l) => ({ value: l.id, label: l.name }))}
+            disabled={library.data.locked}
+            onChange={(id) =>
+              // A rejected pick (e.g. the library is gone) also changes the list, so reload it.
+              void run(() => api.setLibrary(id)).then((ok) => {
+                if (!ok) void queryClient.invalidateQueries({ queryKey: keys.library });
+              })
+            }
+          />
+        </div>
+      ) : (
+        library.isError && (
+          <div className="banner error" role="alert">
+            Couldn’t load the list of libraries.
+          </div>
+        )
+      )}
+      {chosen && (
+        <p className="muted small-text">
+          Card numbers and PINs are stored encrypted and are never shown again.
+        </p>
+      )}
       {error && (
         <div className="banner error" role="alert">
           {error}
@@ -40,7 +73,11 @@ export function Accounts({
           <AccountRow key={a.id} account={a} api={api} run={run} />
         ))}
       </ul>
-      <AddAccount api={api} run={run} />
+      {chosen ? (
+        <AddAccount api={api} run={run} />
+      ) : (
+        library.data && <p className="muted small-text">Choose your library above to add a card.</p>
+      )}
     </section>
   );
 }

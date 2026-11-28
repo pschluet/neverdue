@@ -1,5 +1,5 @@
 import type { CredentialStore } from './credentials.js';
-import type { Repo } from './db.js';
+import { type Repo, libraryFor } from './db.js';
 import type { LibraryClient, LibrarySession } from './types.js';
 import { LoginError } from './types.js';
 
@@ -34,8 +34,10 @@ export async function refreshAccount(
   // Repeated failed sign-ins can lock a library card, so wait for the user to fix the PIN.
   if (existing?.needsAttention) return;
   try {
+    const libraryId = await libraryFor(deps.repo, sub);
+    if (!libraryId) return; // no library chosen: nothing to sign in to
     const creds = await deps.creds.get(sub, accountId);
-    const session = await deps.library.login(creds);
+    const session = await deps.library.login(creds, libraryId);
     await storeSnapshot(deps.repo, sub, accountId, session);
   } catch (e) {
     const account = await deps.repo.getAccount(sub, accountId);

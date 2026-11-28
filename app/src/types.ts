@@ -35,6 +35,19 @@ export interface RenewResult {
   timesRenewed?: number;
   message?: string;
 }
+export interface Library {
+  id: string;
+  name: string;
+}
+export interface LibraryState {
+  /** Null until the user picks one; cards can't be added before then. */
+  selected: Library | null;
+  libraries: Library[];
+  /** The choice can't change while any cards exist. */
+  locked: boolean;
+}
+/** alive: the library answered; dead: it's gone and was removed; unknown: couldn't tell. */
+export type LibraryCheck = 'alive' | 'dead' | 'unknown';
 export interface Prefs {
   triggers: { overdue: boolean; daysBefore: number | null; onDueDate: boolean; fees: boolean };
   frequency: 'daily' | 'weekly';
@@ -73,6 +86,10 @@ export interface Api {
   adminLinkUsers(sub: string, partner: string): Promise<void>;
   /** `keeper` (one of the two) keeps all the shared cards. */
   adminUnlinkUser(sub: string, keeper: string): Promise<void>;
+  getLibrary(): Promise<LibraryState>;
+  setLibrary(id: string): Promise<void>;
+  /** Admin: probes one library; a dead one is removed from the list for everyone. */
+  adminCheckLibrary(id: string): Promise<{ status: LibraryCheck }>;
   getLoans(): Promise<LoansResponse>;
   addAccount(input: { displayName: string; username: string; pin: string }): Promise<Account>;
   updateAccount(id: string, patch: { displayName?: string; pin?: string }): Promise<Account>;

@@ -2,11 +2,13 @@ import type { APIGatewayProxyEventV2WithJWTAuthorizer } from 'aws-lambda';
 import { describe, expect, it, vi } from 'vitest';
 import { createApi, REFRESH_COOLDOWN_MS } from '../src/api.js';
 import { MemoryCredentialStore } from '../src/lib/credentials.js';
-import { MemoryRepo } from '../src/lib/db.js';
+import { MemoryRepo, libraryFor } from '../src/lib/db.js';
+import type { LibraryProbe } from '../src/lib/library/catalog.js';
 import { MemoryUserDirectory } from '../src/lib/users.js';
 import { runScrape } from '../src/scrape.js';
 import {
   DEFAULT_PREFS,
+  type Library,
   type LibraryClient,
   type LibrarySession,
   LoginError,
@@ -34,15 +36,23 @@ function session(): LibrarySession {
       ids.map((checkoutId) => ({ checkoutId, ok: true, dueDate: '2026-12-15', timesRenewed: 1 })),
   };
 }
+const loginLibraries: string[] = [];
 const library: LibraryClient = {
-  async login({ pin }) {
+  async login({ pin }, libraryId) {
+    loginLibraries.push(libraryId);
     if (pin === 'wrong')
       throw new LoginError('The card number or PIN is incorrect', 'bad-credentials');
     return session();
   },
 };
 
-function setup() {
+function setup(
+  opts: {
+    noLibrary?: boolean;
+    fetchLibraryList?: (excluded: string[]) => Promise<Library[]>;
+    probeLibrary?: (id: string) => Promise<LibraryProbe>;
+  } = {},
+) {
   const repo = new MemoryRepo();
   const creds = new MemoryCredentialStore();
   const users = new MemoryUserDirectory();
@@ -55,6 +65,8 @@ function setup() {
     users,
     adminEmails: ['Admin@Example.com'],
     invokeScraper: async (p) => void invoked.push(p),
+    fetchLibraryList: opts.fetchLibraryList,
+    probeLibrary: opts.probeLibrary ?? (async () => 'alive'),
     now: () => clock,
   });
   const call = async (
@@ -64,6 +76,9 @@ function setup() {
     body?: unknown,
     email = `${sub}@example.com`,
   ) => {
+    // Most tests are about cards, so every caller starts with a library chosen.
+    if (!opts.noLibrary && !(await repo.getLibrary(sub)))
+      await repo.putLibrary(sub, 'palatinelibrary');
     const res = (await api({
       rawPath: path,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -180,6 +195,129 @@ describe('api', () => {
     });
   });
 
+  describe('library selection', () => {
+    const list: Library[] = [
+      { id: 'palatinelibrary', name: 'Palatine Library District' },
+      { id: 'aclibrary', name: 'Alameda County Library' },
+    ];
+
+    it('needs a library before a card can be added', async () => {
+      const { call, repo } = setup({ noLibrary: true });
+      const res = await call('u1', 'POST', '/api/accounts', newAccount);
+      expect(res.status).toBe(400);
+      expect(res.json.error).toMatch(/library/i);
+      expect(await repo.listAccounts('u1')).toHaveLength(0);
+    });
+
+    it('treats an owner with cards but no recorded choice as Palatine', async () => {
+      const raw = new MemoryRepo();
+      await raw.putAccount('old', {
+        id: 'a',
+        displayName: 'x',
+        maskedCard: '',
+        fees: { total: 0, items: [] },
+      });
+      expect(await libraryFor(raw, 'old')).toBe('palatinelibrary');
+      expect(await libraryFor(raw, 'new')).toBeUndefined();
+    });
+
+    it('loads the list on first use, then reads it from the cache', async () => {
+      const fetchLibraryList = vi.fn(async (_excluded: string[]) => list);
+      const { call } = setup({ noLibrary: true, fetchLibraryList });
+      const first = await call('u1', 'GET', '/api/library');
+      expect(first.json).toEqual({ selected: null, libraries: list, locked: false });
+      await call('u1', 'GET', '/api/library');
+      expect(fetchLibraryList).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to Palatine only if the first load fails', async () => {
+      const { call } = setup({
+        noLibrary: true,
+        fetchLibraryList: async () => {
+          throw new Error('down');
+        },
+      });
+      expect((await call('u1', 'GET', '/api/library')).json.libraries).toEqual([list[0]]);
+    });
+
+    it('signs in to the chosen library, and locks the choice while cards exist', async () => {
+      const { call, repo } = setup({ noLibrary: true });
+      await repo.putLibraryCatalog({ libraries: list, fetchedAt: 'now' });
+      expect((await call('u1', 'PUT', '/api/library', { id: 'nope' })).status).toBe(400);
+      expect((await call('u1', 'PUT', '/api/library', { id: 'Bad Host!' })).status).toBe(400);
+      expect((await call('u1', 'PUT', '/api/library', { id: 'aclibrary' })).status).toBe(200);
+      loginLibraries.length = 0;
+      await call('u1', 'POST', '/api/accounts', newAccount);
+      expect(loginLibraries).toEqual(['aclibrary']);
+      const state = await call('u1', 'GET', '/api/library');
+      expect(state.json).toMatchObject({ selected: list[1], locked: true });
+      expect((await call('u1', 'PUT', '/api/library', { id: 'palatinelibrary' })).status).toBe(409);
+      expect((await call('u1', 'PUT', '/api/library', { id: 'aclibrary' })).status).toBe(200);
+    });
+
+    describe('dead libraries', () => {
+      const withDead = async () => {
+        const probeLibrary = vi.fn(async (id: string): Promise<LibraryProbe> =>
+          id === 'aclibrary' ? 'dead' : 'alive',
+        );
+        const s = setup({ noLibrary: true, probeLibrary });
+        await s.repo.putLibraryCatalog({ libraries: list, fetchedAt: 'now' });
+        return { ...s, probeLibrary };
+      };
+
+      it('rejects a dead library, excludes it, and removes it for everyone', async () => {
+        const { call, repo } = await withDead();
+        const res = await call('u1', 'PUT', '/api/library', { id: 'aclibrary' });
+        expect(res.status).toBe(410);
+        expect(await repo.getLibrary('u1')).toBeUndefined();
+        expect(await repo.getExcludedLibraries()).toEqual(['aclibrary']);
+        const other = await call('u2', 'GET', '/api/library');
+        expect(other.json.libraries.map((l: Library) => l.id)).toEqual(['palatinelibrary']);
+        // Gone from the list, so it can't be picked again.
+        expect((await call('u2', 'PUT', '/api/library', { id: 'aclibrary' })).status).toBe(400);
+      });
+
+      it('keeps a library that is only unclear (blocked, timing out)', async () => {
+        const s = setup({ noLibrary: true, probeLibrary: async () => 'unknown' });
+        await s.repo.putLibraryCatalog({ libraries: list, fetchedAt: 'now' });
+        expect((await s.call('u1', 'PUT', '/api/library', { id: 'aclibrary' })).status).toBe(200);
+        expect(await s.repo.getExcludedLibraries()).toEqual([]);
+        expect((await s.repo.getLibraryCatalog())?.libraries).toHaveLength(2);
+      });
+
+      it('checks only the library being picked, not the list, and not when unchanged', async () => {
+        const probeLibrary = vi.fn(async (_id: string): Promise<LibraryProbe> => 'alive');
+        const { call, repo } = setup({ noLibrary: true, probeLibrary });
+        await repo.putLibraryCatalog({ libraries: list, fetchedAt: 'now' });
+        await call('u1', 'GET', '/api/library');
+        expect(probeLibrary).not.toHaveBeenCalled();
+        await call('u1', 'PUT', '/api/library', { id: 'aclibrary' });
+        expect(probeLibrary).toHaveBeenCalledTimes(1);
+        expect(probeLibrary).toHaveBeenCalledWith('aclibrary');
+        await call('u1', 'PUT', '/api/library', { id: 'aclibrary' });
+        expect(probeLibrary).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves excluded libraries out of the first-load list', async () => {
+        const fetchLibraryList = vi.fn(async (excluded: string[]) =>
+          list.filter((l) => !excluded.includes(l.id)),
+        );
+        const { call, repo } = setup({ noLibrary: true, fetchLibraryList });
+        await repo.addExcludedLibrary('aclibrary');
+        const res = await call('u1', 'GET', '/api/library');
+        expect(fetchLibraryList).toHaveBeenCalledWith(['aclibrary']);
+        expect(res.json.libraries).toEqual([list[0]]);
+      });
+    });
+
+    it("keeps one user's choice separate from another's", async () => {
+      const { call, repo } = setup({ noLibrary: true });
+      await repo.putLibraryCatalog({ libraries: list, fetchedAt: 'now' });
+      await call('u1', 'PUT', '/api/library', { id: 'aclibrary' });
+      expect((await call('u2', 'GET', '/api/library')).json.selected).toBeNull();
+    });
+  });
+
   it('renews, refreshes the cache and rejects ids that are not on the account', async () => {
     const { call, repo } = setup();
     const id = (await call('u1', 'POST', '/api/accounts', newAccount)).json.account.id;
@@ -238,6 +376,50 @@ describe('api', () => {
   });
 });
 
+describe('library catalog refresh', () => {
+  const libs = [{ id: 'aclibrary', name: 'Alameda County Library' }];
+
+  it('caches the list on the daily run, even with no cards', async () => {
+    const repo = new MemoryRepo();
+    const creds = new MemoryCredentialStore();
+    await runScrape({ repo, creds, library, fetchCatalog: async () => libs }, {});
+    expect((await repo.getLibraryCatalog())?.libraries).toEqual(libs);
+  });
+
+  it('keeps the old list, and still refreshes cards, when the fetch fails', async () => {
+    const s = setup();
+    await s.call('u1', 'POST', '/api/accounts', newAccount);
+    await s.repo.putLibraryCatalog({ libraries: libs, fetchedAt: 'old' });
+    const failing = async () => {
+      throw new Error('down');
+    };
+    const out = await runScrape(
+      { repo: s.repo, creds: s.creds, library, fetchCatalog: failing },
+      {},
+    );
+    expect(out).toEqual({ refreshed: 1 });
+    expect((await s.repo.getLibraryCatalog())?.fetchedAt).toBe('old');
+  });
+
+  it('rebuilds only the list when asked, and never for a single user refresh', async () => {
+    const repo = new MemoryRepo();
+    const creds = new MemoryCredentialStore();
+    const fetchCatalog = vi.fn(async (_excluded: string[]) => libs);
+    await runScrape({ repo, creds, library, fetchCatalog }, { sub: 'u1' });
+    expect(fetchCatalog).not.toHaveBeenCalled();
+    await runScrape({ repo, creds, library, fetchCatalog }, { catalogOnly: true });
+    expect(fetchCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves excluded libraries out of the daily list', async () => {
+    const repo = new MemoryRepo();
+    await repo.addExcludedLibrary('dead');
+    const fetchCatalog = vi.fn(async (_excluded: string[]) => libs);
+    await runScrape({ repo, creds: new MemoryCredentialStore(), library, fetchCatalog }, {});
+    expect(fetchCatalog).toHaveBeenCalledWith(['dead']);
+  });
+});
+
 describe('bad credentials', () => {
   it('pauses an account after a bad-credentials sign-in until the PIN is updated', async () => {
     const s = setup();
@@ -250,7 +432,7 @@ describe('bad credentials', () => {
     expect((await s.repo.getAccount('u1', id))?.needsAttention).toBe(true);
 
     login.mockClear();
-    await runScrape({ repo: s.repo, creds: s.creds, library }, {});
+    await runScrape({ repo: s.repo, creds: s.creds, library, fetchCatalog: async () => [] }, {});
     expect(login).not.toHaveBeenCalled(); // skipped, so the card can't get locked
 
     expect((await s.call('u1', 'PATCH', `/api/accounts/${id}`, { pin: 'good-pin' })).status).toBe(
@@ -258,7 +440,7 @@ describe('bad credentials', () => {
     );
     const acct = await s.repo.getAccount('u1', id);
     expect(acct?.needsAttention).toBeUndefined();
-    await runScrape({ repo: s.repo, creds: s.creds, library }, {});
+    await runScrape({ repo: s.repo, creds: s.creds, library, fetchCatalog: async () => [] }, {});
     expect(login).toHaveBeenCalled();
     login.mockRestore();
   });
@@ -299,6 +481,7 @@ describe('bad credentials', () => {
         ['POST', '/api/admin/users'],
         ['PATCH', `/api/admin/users/${sub}`],
         ['DELETE', `/api/admin/users/${sub}`],
+        ['POST', '/api/admin/libraries/aclibrary/check'],
       ] as const) {
         expect((await s.call('u1', m, p, { email: 'y@example.com', enabled: false })).status).toBe(
           403,
@@ -306,6 +489,52 @@ describe('bad credentials', () => {
       }
       expect(s.users.users).toHaveLength(1);
       expect(s.users.users[0]!.enabled).toBe(true);
+    });
+
+    describe('library check', () => {
+      const libs: Library[] = [
+        { id: 'palatinelibrary', name: 'Palatine Library District' },
+        { id: 'aclibrary', name: 'Alameda County Library' },
+        { id: 'wcls', name: 'Whatcom County Library System' },
+      ];
+      const check = async (result: LibraryProbe) => {
+        const probeLibrary = vi.fn(async (_id: string) => result);
+        const s = setup({ noLibrary: true, probeLibrary });
+        await s.repo.putLibraryCatalog({ libraries: libs, fetchedAt: 'now' });
+        return { ...s, probeLibrary };
+      };
+
+      it('excludes a dead library and removes it from the list for everyone', async () => {
+        const s = await check('dead');
+        const res = await asAdmin(s, 'POST', '/api/admin/libraries/aclibrary/check');
+        expect(res.json).toEqual({ status: 'dead' });
+        expect(await s.repo.getExcludedLibraries()).toEqual(['aclibrary']);
+        const other = await s.call('u1', 'GET', '/api/library');
+        expect(other.json.libraries.map((l: Library) => l.id)).toEqual(['palatinelibrary', 'wcls']);
+      });
+
+      it.each(['alive', 'unknown'] as const)('changes nothing when the result is %s', async (r) => {
+        const s = await check(r);
+        const res = await asAdmin(s, 'POST', '/api/admin/libraries/aclibrary/check');
+        expect(res.json).toEqual({ status: r });
+        expect(await s.repo.getExcludedLibraries()).toEqual([]);
+        expect((await s.repo.getLibraryCatalog())?.libraries).toHaveLength(3);
+      });
+
+      it("makes one probe request and never changes the admin's own library", async () => {
+        const s = await check('alive');
+        await asAdmin(s, 'POST', '/api/admin/libraries/wcls/check');
+        expect(s.probeLibrary).toHaveBeenCalledTimes(1);
+        expect(s.probeLibrary).toHaveBeenCalledWith('wcls');
+        expect(await s.repo.getLibrary('admin-sub')).toBeUndefined();
+      });
+
+      it('404s a library that is not in the list, without probing', async () => {
+        const s = await check('dead');
+        expect((await asAdmin(s, 'POST', '/api/admin/libraries/nope/check')).status).toBe(404);
+        expect((await asAdmin(s, 'POST', '/api/admin/libraries/Bad Host/check')).status).toBe(404);
+        expect(s.probeLibrary).not.toHaveBeenCalled();
+      });
     });
 
     it('invites, lists with card counts, disables and re-enables', async () => {

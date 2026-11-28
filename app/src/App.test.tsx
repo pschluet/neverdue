@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { Accounts } from './components/Accounts';
 import { Checkouts } from './components/Checkouts';
 import { Notifications } from './components/Notifications';
 import { isIos } from './lib/push';
@@ -155,6 +156,75 @@ describe('App', () => {
     expect(screen.getByText(/•••• 4821/)).toBeInTheDocument();
   });
 
+  it('shows the library, locked while cards exist', async () => {
+    const s = await signedIn();
+    render(<App services={s} />);
+    await screen.findByText(/The Overstory/);
+    await userEvent.click(screen.getByRole('link', { name: /Cards/ }));
+    const input = await screen.findByRole('combobox', { name: 'Your library' });
+    await waitFor(() => expect(input).toHaveValue('Palatine Library District'));
+    expect(input).toBeDisabled();
+  });
+
+  it('hides Add a card until a library is chosen, then shows it', async () => {
+    const s = createMockServices();
+    // A brand-new user: no library, no cards.
+    let chosen = false;
+    const api: Api = {
+      ...s.api,
+      getLibrary: async () => {
+        const state = await s.api.getLibrary();
+        return {
+          ...state,
+          selected: chosen ? state.libraries.find((l) => l.id === 'tpl')! : null,
+          locked: false,
+        };
+      },
+    };
+    api.setLibrary = async () => void (chosen = true);
+    render(
+      withQuery(<Accounts data={{ accounts: [], loans: [] }} api={api} reload={async () => {}} />),
+    );
+    expect(await screen.findByText(/Choose your library above to add a card/)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Add a card' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/stored encrypted/)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('combobox', { name: 'Your library' }));
+    await userEvent.type(screen.getByRole('combobox', { name: 'Your library' }), 'toronto');
+    await userEvent.click(screen.getByRole('option', { name: 'Toronto Public Library' }));
+    expect(await screen.findByRole('heading', { name: 'Add a card' })).toBeInTheDocument();
+    expect(screen.getByText(/stored encrypted/)).toBeInTheDocument();
+  });
+
+  it('shows the error and reloads the list when a picked library is no longer available', async () => {
+    const s = createMockServices();
+    const getLibrary = vi.fn(async () => ({
+      selected: null,
+      libraries: [
+        { id: 'a', name: 'Alpha Library' },
+        { id: 'b', name: 'Beta Library' },
+      ],
+      locked: false,
+    }));
+    const api: Api = {
+      ...s.api,
+      getLibrary,
+      setLibrary: async () => {
+        throw new Error(
+          'That library is no longer available, so it has been removed from the list.',
+        );
+      },
+    };
+    render(
+      withQuery(<Accounts data={{ accounts: [], loans: [] }} api={api} reload={async () => {}} />),
+    );
+    await screen.findByRole('combobox', { name: 'Your library' });
+    await userEvent.click(screen.getByRole('combobox', { name: 'Your library' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Alpha Library' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/no longer available/);
+    await waitFor(() => expect(getLibrary).toHaveBeenCalledTimes(2));
+  });
+
   it('hides the Admin tab from regular users', async () => {
     const s = await signedIn();
     render(<App services={s} />);
@@ -184,6 +254,81 @@ describe('App', () => {
 
     await userEvent.click(within(sam).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(screen.queryByText('sam@example.com')).not.toBeInTheDocument());
+  });
+
+  describe('admin libraries tab', () => {
+    async function openAdmin() {
+      const s = createMockServices();
+      await s.auth.requestCode('paul@paulschlueter.com');
+      await s.auth.confirmCode('123456');
+      render(<App services={s} />);
+      await userEvent.click(await screen.findByRole('link', { name: /Admin/ }));
+      return s;
+    }
+    const pick = async (query: string, name: string) => {
+      const input = screen.getByRole('combobox', { name: 'Search libraries' });
+      await userEvent.click(input);
+      await userEvent.type(input, query);
+      await userEvent.click(screen.getByRole('option', { name }));
+    };
+
+    it('has Users selected by default and switches to Libraries and back', async () => {
+      await openAdmin();
+      const users = screen.getByRole('tab', { name: 'Users' });
+      const libraries = screen.getByRole('tab', { name: 'Libraries' });
+      expect(users).toHaveAttribute('aria-selected', 'true');
+      expect(await screen.findAllByTestId('user')).toHaveLength(4);
+
+      await userEvent.click(libraries);
+      expect(libraries).toHaveAttribute('aria-selected', 'true');
+      expect(await screen.findByRole('combobox', { name: 'Search libraries' })).toBeInTheDocument();
+      expect(screen.queryByTestId('user')).not.toBeInTheDocument();
+
+      await userEvent.click(users);
+      expect(await screen.findAllByTestId('user')).toHaveLength(4);
+    });
+
+    it('checks the picked library and reports it as available', async () => {
+      const s = await openAdmin();
+      const check = vi.spyOn(s.api, 'adminCheckLibrary');
+      await userEvent.click(screen.getByRole('tab', { name: 'Libraries' }));
+      expect(await screen.findByText(/\d+ libraries available/)).toBeInTheDocument();
+      await pick('toronto', 'Toronto Public Library');
+      const result = await screen.findByTestId('library-result');
+      expect(within(result).getByText('Available')).toBeInTheDocument();
+      expect(check).toHaveBeenCalledWith('tpl');
+    });
+
+    it('says when a library could not be verified, and leaves it in the list', async () => {
+      await openAdmin();
+      await userEvent.click(screen.getByRole('tab', { name: 'Libraries' }));
+      await screen.findByRole('combobox', { name: 'Search libraries' });
+      await pick('Demo County Library 10', 'Demo County Library 10');
+      expect(await screen.findByText('Couldn’t verify')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('combobox', { name: 'Search libraries' }));
+      await userEvent.type(
+        screen.getByRole('combobox', { name: 'Search libraries' }),
+        'Library 10',
+      );
+      expect(screen.getByRole('option', { name: 'Demo County Library 10' })).toBeInTheDocument();
+    });
+
+    it('removes a dead library from the list', async () => {
+      const s = await openAdmin();
+      const getLibrary = vi.spyOn(s.api, 'getLibrary');
+      await userEvent.click(screen.getByRole('tab', { name: 'Libraries' }));
+      await screen.findByRole('combobox', { name: 'Search libraries' });
+      await pick('Demo County Library 8', 'Demo County Library 8');
+      const result = await screen.findByTestId('library-result');
+      expect(within(result).getByText('Not available')).toBeInTheDocument();
+      await waitFor(() => expect(getLibrary).toHaveBeenCalledTimes(2));
+      const input = screen.getByRole('combobox', { name: 'Search libraries' });
+      await userEvent.click(input);
+      await userEvent.type(input, 'Library 8');
+      expect(
+        screen.queryByRole('option', { name: 'Demo County Library 8' }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it('lets the admin link two users and unlink them, choosing who keeps the cards', async () => {

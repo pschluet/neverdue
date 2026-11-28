@@ -10,12 +10,16 @@ import {
   type RenewResult,
 } from '../types.js';
 
-const BASE = 'https://palatinelibrary.bibliocommons.com';
-const GATEWAY = 'https://gateway.bibliocommons.com/v2/libraries/palatinelibrary';
-const UA =
+export const libraryBase = (libraryId: string) => `https://${libraryId}.bibliocommons.com`;
+export const libraryGateway = (libraryId: string) =>
+  `https://gateway.bibliocommons.com/v2/libraries/${libraryId}`;
+export const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
 export type Fetch = typeof fetch;
+
+/** Ids become hostnames, so only plain subdomain labels are allowed. */
+export const LIBRARY_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** fetch wrapper that keeps cookies in a jar and follows redirects by hand. */
 class Http {
@@ -45,13 +49,13 @@ class Http {
   }
 }
 
-export function extractCsrf(html: string): { token: string; action: string } {
+export function extractCsrf(html: string, base: string): { token: string; action: string } {
   const meta = /<meta[^>]*name="csrf-token"[^>]*>/.exec(html)?.[0];
   const token = meta && /content="([^"]+)"/.exec(meta)?.[1];
   const form = /<form[^>]*loginForm[^>]*>/.exec(html)?.[0];
   const action = form && /action="([^"]+)"/.exec(form)?.[1]?.replaceAll('&amp;', '&');
   if (!token || !action) throw new LoginError('Unexpected login page', 'unavailable');
-  return { token, action: new URL(action, BASE).toString() };
+  return { token, action: new URL(action, base).toString() };
 }
 
 /** Reads the library's numeric account id from the big embedded JSON blob. */
@@ -160,6 +164,7 @@ class Session implements LibrarySession {
   constructor(
     private readonly http: Http,
     private readonly accountId: number,
+    private readonly gateway: string,
   ) {}
 
   private async json<T>(
@@ -177,7 +182,7 @@ class Session implements LibrarySession {
     let pages = 1;
     for (let page = 1; page <= pages && page <= 20; page++) {
       const data = await this.json(
-        `${GATEWAY}/checkouts?accountId=${this.accountId}&materialType=PHYSICAL&page=${page}&size=100`,
+        `${this.gateway}/checkouts?accountId=${this.accountId}&materialType=PHYSICAL&page=${page}&size=100`,
         checkoutsResponse,
       );
       pages = data.borrowing.checkouts.pagination?.pages ?? 1;
@@ -208,7 +213,7 @@ class Session implements LibrarySession {
     let pages = 1;
     for (let page = 0; page < pages && page < 20; page++) {
       const data = await this.json(
-        `${GATEWAY}/fines?accountId=${this.accountId}&page=${page}`,
+        `${this.gateway}/fines?accountId=${this.accountId}&page=${page}`,
         finesResponse,
       );
       total = data.borrowing.summaries.fines.totalFines;
@@ -229,7 +234,7 @@ class Session implements LibrarySession {
   }
 
   async renew(checkoutIds: string[]): Promise<RenewResult[]> {
-    const data = await this.json(`${GATEWAY}/checkouts?locale=en-US`, renewResponse, {
+    const data = await this.json(`${this.gateway}/checkouts?locale=en-US`, renewResponse, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ accountId: this.accountId, checkoutIds, renew: true }),
@@ -252,7 +257,9 @@ class Session implements LibrarySession {
 
 export function createLibraryClient(f: Fetch = fetch): LibraryClient {
   return {
-    async login({ username, pin }: Credentials): Promise<LibrarySession> {
+    async login({ username, pin }: Credentials, libraryId: string): Promise<LibrarySession> {
+      if (!LIBRARY_ID.test(libraryId)) throw new LoginError('Unknown library', 'unavailable');
+      const BASE = libraryBase(libraryId);
       const http = new Http(f);
       let page: Response;
       try {
@@ -260,7 +267,7 @@ export function createLibraryClient(f: Fetch = fetch): LibraryClient {
       } catch {
         throw new LoginError('Library site unreachable', 'unavailable');
       }
-      const { token, action } = extractCsrf(await page.text());
+      const { token, action } = extractCsrf(await page.text(), BASE);
       const body = new URLSearchParams({
         utf8: '✓',
         authenticity_token: token,
@@ -295,7 +302,7 @@ export function createLibraryClient(f: Fetch = fetch): LibraryClient {
       } catch {
         throw new LoginError('The library could not complete the sign-in', 'unavailable');
       }
-      return new Session(http, accountId);
+      return new Session(http, accountId, libraryGateway(libraryId));
     },
   };
 }
