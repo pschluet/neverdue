@@ -481,6 +481,7 @@ describe('bad credentials', () => {
         ['POST', '/api/admin/users'],
         ['PATCH', `/api/admin/users/${sub}`],
         ['DELETE', `/api/admin/users/${sub}`],
+        ['POST', '/api/admin/libraries/aclibrary/check'],
       ] as const) {
         expect((await s.call('u1', m, p, { email: 'y@example.com', enabled: false })).status).toBe(
           403,
@@ -488,6 +489,52 @@ describe('bad credentials', () => {
       }
       expect(s.users.users).toHaveLength(1);
       expect(s.users.users[0]!.enabled).toBe(true);
+    });
+
+    describe('library check', () => {
+      const libs: Library[] = [
+        { id: 'palatinelibrary', name: 'Palatine Library District' },
+        { id: 'aclibrary', name: 'Alameda County Library' },
+        { id: 'wcls', name: 'Whatcom County Library System' },
+      ];
+      const check = async (result: LibraryProbe) => {
+        const probeLibrary = vi.fn(async (_id: string) => result);
+        const s = setup({ noLibrary: true, probeLibrary });
+        await s.repo.putLibraryCatalog({ libraries: libs, fetchedAt: 'now' });
+        return { ...s, probeLibrary };
+      };
+
+      it('excludes a dead library and removes it from the list for everyone', async () => {
+        const s = await check('dead');
+        const res = await asAdmin(s, 'POST', '/api/admin/libraries/aclibrary/check');
+        expect(res.json).toEqual({ status: 'dead' });
+        expect(await s.repo.getExcludedLibraries()).toEqual(['aclibrary']);
+        const other = await s.call('u1', 'GET', '/api/library');
+        expect(other.json.libraries.map((l: Library) => l.id)).toEqual(['palatinelibrary', 'wcls']);
+      });
+
+      it.each(['alive', 'unknown'] as const)('changes nothing when the result is %s', async (r) => {
+        const s = await check(r);
+        const res = await asAdmin(s, 'POST', '/api/admin/libraries/aclibrary/check');
+        expect(res.json).toEqual({ status: r });
+        expect(await s.repo.getExcludedLibraries()).toEqual([]);
+        expect((await s.repo.getLibraryCatalog())?.libraries).toHaveLength(3);
+      });
+
+      it("makes one probe request and never changes the admin's own library", async () => {
+        const s = await check('alive');
+        await asAdmin(s, 'POST', '/api/admin/libraries/wcls/check');
+        expect(s.probeLibrary).toHaveBeenCalledTimes(1);
+        expect(s.probeLibrary).toHaveBeenCalledWith('wcls');
+        expect(await s.repo.getLibrary('admin-sub')).toBeUndefined();
+      });
+
+      it('404s a library that is not in the list, without probing', async () => {
+        const s = await check('dead');
+        expect((await asAdmin(s, 'POST', '/api/admin/libraries/nope/check')).status).toBe(404);
+        expect((await asAdmin(s, 'POST', '/api/admin/libraries/Bad Host/check')).status).toBe(404);
+        expect(s.probeLibrary).not.toHaveBeenCalled();
+      });
     });
 
     it('invites, lists with card counts, disables and re-enables', async () => {

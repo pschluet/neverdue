@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { keys, useAdminUsers } from '../lib/queries';
 import type { AdminUser, Api } from '../types';
+import { AdminLibraries } from './AdminLibraries';
 import { Select } from './Select';
 
 const statusPill = (u: AdminUser) => {
@@ -10,6 +11,38 @@ const statusPill = (u: AdminUser) => {
     return <span className="pill warn">Not signed in yet</span>;
   return <span className="pill">Active</span>;
 };
+
+type AdminTab = 'users' | 'libraries';
+const ADMIN_TABS: { id: AdminTab; label: string }[] = [
+  { id: 'users', label: 'Users' },
+  { id: 'libraries', label: 'Libraries' },
+];
+
+export function Admin({ api }: { api: Api }) {
+  const [tab, setTab] = useState<AdminTab>('users');
+  return (
+    <>
+      <div className="admin-tabs" role="tablist" aria-label="Admin sections">
+        {ADMIN_TABS.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            id={`admin-tab-${t.id}`}
+            aria-selected={tab === t.id}
+            aria-controls={`admin-panel-${t.id}`}
+            className={tab === t.id ? 'chip active' : 'chip'}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" id={`admin-panel-${tab}`} aria-labelledby={`admin-tab-${tab}`}>
+        {tab === 'users' ? <AdminUsers api={api} /> : <AdminLibraries api={api} />}
+      </div>
+    </>
+  );
+}
 
 const joined = (iso?: string) =>
   iso
@@ -20,7 +53,7 @@ const joined = (iso?: string) =>
       })
     : '';
 
-export function Admin({ api }: { api: Api }) {
+function AdminUsers({ api }: { api: Api }) {
   const queryClient = useQueryClient();
   const query = useAdminUsers(api);
   const users = query.data ?? null;

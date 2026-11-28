@@ -39,7 +39,7 @@ const loan = (
   ...extra,
 });
 
-const MOCK_LIBRARIES: Library[] = [
+let MOCK_LIBRARIES: Library[] = [
   { id: 'aclibrary', name: 'Alameda County Library' },
   { id: 'chipublib', name: 'Chicago Public Library' },
   { id: 'palatinelibrary', name: 'Palatine Library District' },
@@ -217,6 +217,15 @@ export function createMockServices(): Services {
         u.linkedWith = null;
       }
       await wait(0);
+    },
+    // For demos: demo7 is dead (and disappears from the list), demo9 can't be verified.
+    adminCheckLibrary: async (id) => {
+      await wait(0);
+      if (id === 'demo7') {
+        MOCK_LIBRARIES = MOCK_LIBRARIES.filter((l) => l.id !== id);
+        return { status: 'dead' };
+      }
+      return { status: id === 'demo9' ? 'unknown' : 'alive' };
     },
     getLibrary: () =>
       wait({

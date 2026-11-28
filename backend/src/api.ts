@@ -101,6 +101,25 @@ export function createApi(deps: ApiDeps) {
     }
   }
 
+  /**
+   * Probes one library. A dead one is excluded for everyone and dropped from the cached list; an
+   * unclear result (block, timeout) never excludes anything.
+   */
+  async function checkLibrary(libraryId: string): Promise<LibraryProbe> {
+    const result = await (deps.probeLibrary ?? probeLibrary)(libraryId);
+    if (result === 'dead') {
+      await deps.repo.addExcludedLibrary(libraryId);
+      const catalog = await deps.repo.getLibraryCatalog();
+      if (catalog) {
+        await deps.repo.putLibraryCatalog({
+          ...catalog,
+          libraries: catalog.libraries.filter((l) => l.id !== libraryId),
+        });
+      }
+    }
+    return result;
+  }
+
   async function handle(
     event: APIGatewayProxyEventV2WithJWTAuthorizer,
   ): Promise<APIGatewayProxyStructuredResultV2> {
@@ -139,6 +158,15 @@ export function createApi(deps: ApiDeps) {
 
     if (root === 'admin') {
       if (!isAdmin) return json(403, { error: 'Forbidden' });
+      if (id === 'libraries' && action && parts[3] === 'check' && method === 'POST') {
+        // An admin's check of one library; it never changes anyone's selected library.
+        const known = (await deps.repo.getLibraryCatalog())?.libraries ?? [DEFAULT_LIBRARY];
+        const p = libraryInput.safeParse({ id: action });
+        if (!p.success || (action !== DEFAULT_LIBRARY.id && !known.some((l) => l.id === action))) {
+          return notFound();
+        }
+        return json(200, { status: await checkLibrary(action) });
+      }
       if (id !== 'users') return notFound();
       const target = action;
       if (!target && method === 'GET') {
@@ -364,17 +392,8 @@ export function createApi(deps: ApiDeps) {
           return json(409, { error: 'Remove your cards before switching libraries' });
         }
         // Check the library when it's picked (not the whole list up front, which gets us blocked).
-        // A dead one is excluded for everyone; an unclear result never excludes anything.
         const changing = current !== p.data.id;
-        if (changing && (await (deps.probeLibrary ?? probeLibrary)(p.data.id)) === 'dead') {
-          await deps.repo.addExcludedLibrary(p.data.id);
-          const catalog = await deps.repo.getLibraryCatalog();
-          if (catalog) {
-            await deps.repo.putLibraryCatalog({
-              ...catalog,
-              libraries: catalog.libraries.filter((l) => l.id !== p.data.id),
-            });
-          }
+        if (changing && (await checkLibrary(p.data.id)) === 'dead') {
           return json(410, {
             error: 'That library is no longer available, so it has been removed from the list.',
           });
