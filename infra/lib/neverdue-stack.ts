@@ -161,6 +161,7 @@ export class NeverdueStack extends cdk.Stack {
           'cognito-idp:AdminDeleteUser',
           'cognito-idp:AdminDisableUser',
           'cognito-idp:AdminEnableUser',
+          'cognito-idp:AdminUpdateUserAttributes',
         ],
         resources: [userPool.userPoolArn],
       }),

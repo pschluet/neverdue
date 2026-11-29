@@ -699,8 +699,99 @@ section > h2 {
   background: color-mix(in srgb, var(--danger) 16%, transparent);
   color: var(--danger);
 }
-.user-email {
+.user-card {
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.user-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 0.9rem;
+  letter-spacing: 0.02em;
+  color: #fff;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--tint) 70%, #fff),
+    color-mix(in srgb, var(--tint) 85%, #7c3aed)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 4px 10px color-mix(in srgb, var(--tint) 25%, transparent);
+}
+.avatar.empty {
+  color: var(--text-2);
+  background: var(--glass-strong);
+  border: 1px dashed color-mix(in srgb, var(--text-2) 45%, transparent);
+  box-shadow: none;
+}
+.user-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.user-title {
+  line-height: 1.25;
+}
+.user-name {
+  font-size: 1rem;
   overflow-wrap: anywhere;
+}
+.user-title .you {
+  font-size: 0.82rem;
+}
+.user-email {
+  font-weight: 500;
+  font-size: 0.85rem;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.user-card .meta {
+  margin-top: 5px;
+  gap: 6px;
+}
+.user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.user-actions .btn.small {
+  padding: 5px 12px;
+  font-size: 0.82rem;
+}
+.user-edit {
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--text-2) 18%, transparent);
+}
+.user-edit .row.gap {
+  margin-top: 0;
+}
+.user-edit .small-text {
+  margin: 0;
+}
+.name-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+@media (max-width: 380px) {
+  .name-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 fieldset {

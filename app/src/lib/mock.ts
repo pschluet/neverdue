@@ -120,6 +120,8 @@ export function createMockServices(): Services {
     {
       sub: 'u-paul',
       email: ADMIN,
+      givenName: 'Paul',
+      familyName: 'Schlueter',
       status: 'CONFIRMED',
       enabled: true,
       createdAt: new Date(Date.now() - 90 * day).toISOString(),
@@ -129,6 +131,8 @@ export function createMockServices(): Services {
     {
       sub: 'u-sam',
       email: 'sam@example.com',
+      givenName: 'Sam',
+      familyName: 'Rivera',
       status: 'CONFIRMED',
       enabled: true,
       createdAt: new Date(Date.now() - 30 * day).toISOString(),
@@ -147,6 +151,8 @@ export function createMockServices(): Services {
     {
       sub: 'u-riley',
       email: 'riley@example.com',
+      givenName: 'Riley',
+      familyName: 'Chen',
       status: 'CONFIRMED',
       enabled: false,
       createdAt: new Date(Date.now() - 60 * day).toISOString(),
@@ -154,6 +160,11 @@ export function createMockServices(): Services {
       isSelf: false,
     },
   ];
+  // Same order as the API: last, then first name; unnamed users last, by email.
+  const sortKey = (u: AdminUser) =>
+    u.familyName || u.givenName
+      ? `0 ${u.familyName ?? ''}\u0000${u.givenName ?? ''}\u0000${u.email}`.toLowerCase()
+      : `1 ${u.email}`;
   const wait = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 250));
 
   const auth: Auth = {
@@ -172,20 +183,30 @@ export function createMockServices(): Services {
       wait(
         structuredClone(users)
           .map((u) => ({ ...u, isSelf: u.email.toLowerCase() === user?.toLowerCase() }))
-          .sort((a, b) => a.email.localeCompare(b.email)),
+          .sort((a, b) => sortKey(a).localeCompare(sortKey(b))),
       ),
-    adminInviteUser: async (email) => {
+    adminInviteUser: async ({ email, givenName, familyName }) => {
       const e = email.trim().toLowerCase();
       if (users.some((u) => u.email === e)) throw new Error('That user already exists');
       users.push({
         sub: `u-${Date.now()}`,
         email: e,
+        givenName: givenName.trim(),
+        familyName: familyName.trim(),
         status: 'FORCE_CHANGE_PASSWORD',
         enabled: true,
         createdAt: new Date().toISOString(),
         cardCount: 0,
         isSelf: false,
       });
+      await wait(0);
+    },
+    adminSetUserName: async (sub, givenName, familyName) => {
+      const name = { givenName: givenName.trim(), familyName: familyName.trim() };
+      for (const u of users) {
+        if (u.sub === sub) Object.assign(u, name);
+        if (u.linkedWith?.sub === sub) Object.assign(u.linkedWith, name);
+      }
       await wait(0);
     },
     adminSetUserEnabled: async (sub, enabled) => {
@@ -204,8 +225,14 @@ export function createMockServices(): Services {
       // Cards merge under whoever has more; both then show the combined count.
       const total = a.cardCount + b.cardCount;
       a.cardCount = b.cardCount = total;
-      a.linkedWith = { sub: b.sub, email: b.email };
-      b.linkedWith = { sub: a.sub, email: a.email };
+      const ref = (u: AdminUser) => ({
+        sub: u.sub,
+        email: u.email,
+        givenName: u.givenName,
+        familyName: u.familyName,
+      });
+      a.linkedWith = ref(b);
+      b.linkedWith = ref(a);
       await wait(0);
     },
     adminUnlinkUser: async (sub, keeper) => {
