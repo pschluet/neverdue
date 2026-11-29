@@ -73,7 +73,11 @@ const subInput = z.object({
   endpoint: z.string().url().startsWith('https://'),
   keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }),
 });
-const inviteInput = z.object({ email: z.string().trim().toLowerCase().email().max(254) });
+const personName = z.string().trim().min(1).max(60);
+const nameInput = z.object({ givenName: personName, familyName: personName });
+const inviteInput = nameInput.extend({
+  email: z.string().trim().toLowerCase().email().max(254),
+});
 const userPatch = z.object({ enabled: z.boolean() });
 const linkInput = z.object({ partner: z.string().min(1).max(64) });
 const unlinkInput = z.object({ keeper: z.string().min(1).max(64) });
@@ -178,7 +182,12 @@ export function createApi(deps: ApiDeps) {
         const cards = new Map<string, number>();
         for (const a of accounts) cards.set(a.sub, (cards.get(a.sub) ?? 0) + 1);
         const linkOf = new Map(links.map((l) => [l.sub, l.link]));
-        const emailOf = new Map(users.map((u) => [u.sub, u.email]));
+        const byId = new Map(users.map((u) => [u.sub, u]));
+        // Named users sort by last then first name; unnamed ones follow, by email.
+        const sortKey = (u: (typeof users)[number]) =>
+          u.familyName || u.givenName
+            ? `0 ${u.familyName ?? ''}\u0000${u.givenName ?? ''}\u0000${u.email}`
+            : `1 ${u.email}`;
         return json(200, {
           users: users
             .map((u) => {
@@ -189,22 +198,39 @@ export function createApi(deps: ApiDeps) {
                 cardCount: cards.get(link?.owner ?? u.sub) ?? 0,
                 isSelf: u.sub === sub,
                 linkedWith: link
-                  ? { sub: link.partner, email: emailOf.get(link.partner) ?? '' }
+                  ? {
+                      sub: link.partner,
+                      email: byId.get(link.partner)?.email ?? '',
+                      givenName: byId.get(link.partner)?.givenName,
+                      familyName: byId.get(link.partner)?.familyName,
+                    }
                   : null,
               };
             })
-            .sort((a, b) => a.email.localeCompare(b.email)),
+            .sort((a, b) =>
+              sortKey(a).localeCompare(sortKey(b), undefined, { sensitivity: 'base' }),
+            ),
         });
       }
       if (!target && method === 'POST') {
         const p = inviteInput.safeParse(body);
         if (!p.success) return bad(p.error);
         try {
-          return json(201, { user: await deps.users.create(p.data.email) });
+          const { email, givenName, familyName } = p.data;
+          return json(201, { user: await deps.users.create(email, givenName, familyName) });
         } catch (e) {
           if (e instanceof UserExistsError) return json(409, { error: 'That user already exists' });
           throw e;
         }
+      }
+      if (target && parts[3] === 'name') {
+        // Names are just labels, so an admin may also set their own.
+        if (method !== 'PUT') return notFound();
+        const p = nameInput.safeParse(body);
+        if (!p.success) return bad(p.error);
+        if (!(await deps.users.list()).some((u) => u.sub === target)) return notFound();
+        await deps.users.setName(target, p.data.givenName, p.data.familyName);
+        return json(200, { ok: true });
       }
       if (target && parts[3] === 'link') {
         // Unlike disable/delete, an admin may link their own account to someone else's.

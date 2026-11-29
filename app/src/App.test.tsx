@@ -244,9 +244,15 @@ describe('App', () => {
     expect(await screen.findAllByTestId('user')).toHaveLength(4);
     expect(screen.getByText('(you)')).toBeInTheDocument();
 
+    const invite = screen.getByRole('button', { name: 'Invite' });
     await userEvent.type(screen.getByLabelText('Email'), 'new@example.com');
-    await userEvent.click(screen.getByRole('button', { name: 'Invite' }));
-    expect(await screen.findByText('new@example.com')).toBeInTheDocument();
+    expect(invite).toBeDisabled();
+    await userEvent.type(screen.getAllByLabelText('First name')[0]!, 'Nia');
+    await userEvent.type(screen.getAllByLabelText('Last name')[0]!, 'Okafor');
+    await userEvent.click(invite);
+    const added = (await screen.findByText('new@example.com')).closest('li')!;
+    expect(within(added).getByText('Nia Okafor')).toBeInTheDocument();
+    expect(within(added).getByText('NO')).toBeInTheDocument();
 
     const sam = screen.getByText('sam@example.com').closest('li')!;
     await userEvent.click(within(sam).getByRole('button', { name: 'Disable' }));
@@ -254,6 +260,31 @@ describe('App', () => {
 
     await userEvent.click(within(sam).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(screen.queryByText('sam@example.com')).not.toBeInTheDocument());
+  });
+
+  it('lets the admin add a name to an existing user, and edit their own', async () => {
+    const s = createMockServices();
+    await s.auth.requestCode('paul@paulschlueter.com');
+    await s.auth.confirmCode('123456');
+    render(<App services={s} />);
+    await userEvent.click(await screen.findByRole('link', { name: /Admin/ }));
+    const alex = (await screen.findByText('alex@example.com')).closest('li')!;
+    expect(within(alex).getByText('No name yet')).toBeInTheDocument();
+    await userEvent.click(within(alex).getByRole('button', { name: 'Add name' }));
+    await userEvent.type(within(alex).getByLabelText('First name'), 'Alex');
+    await userEvent.type(within(alex).getByLabelText('Last name'), 'Kim');
+    await userEvent.click(within(alex).getByRole('button', { name: 'Save' }));
+    expect(await within(alex).findByText('Alex Kim')).toBeInTheDocument();
+    expect(within(alex).getByRole('button', { name: 'Edit name' })).toBeInTheDocument();
+
+    const me = screen.getByText('(you)').closest('li')!;
+    await userEvent.click(within(me).getByRole('button', { name: 'Edit name' }));
+    const first = within(me).getByLabelText('First name');
+    expect(first).toHaveValue('Paul');
+    await userEvent.clear(first);
+    await userEvent.type(first, 'Pat');
+    await userEvent.click(within(me).getByRole('button', { name: 'Save' }));
+    expect(await within(me).findByText('Pat Schlueter')).toBeInTheDocument();
   });
 
   describe('admin libraries tab', () => {
@@ -344,21 +375,19 @@ describe('App', () => {
         .find((li) => within(li).queryByText(email, { selector: 'strong' }))!;
 
     await userEvent.click(
-      within(row('paul@paulschlueter.com')).getByRole('button', { name: /Link to another user/ }),
+      within(row('paul@paulschlueter.com')).getByRole('button', { name: 'Link…' }),
     );
-    await userEvent.click(
-      screen.getByRole('combobox', { name: /Link paul@paulschlueter.com with/ }),
-    );
-    await userEvent.click(screen.getByRole('option', { name: 'sam@example.com' }));
+    await userEvent.click(screen.getByRole('combobox', { name: /Link Paul Schlueter with/ }));
+    await userEvent.click(screen.getByRole('option', { name: 'Sam Rivera (sam@example.com)' }));
     await userEvent.click(screen.getByRole('button', { name: 'Link' }));
     expect(
-      await within(row('sam@example.com')).findByText('Linked with paul@paulschlueter.com'),
+      await within(row('sam@example.com')).findByText('Linked with Paul Schlueter'),
     ).toBeInTheDocument();
     expect(within(row('paul@paulschlueter.com')).getByText(/3 cards/)).toBeInTheDocument();
     expect(within(row('sam@example.com')).getByText(/3 cards/)).toBeInTheDocument();
 
     await userEvent.click(within(row('sam@example.com')).getByRole('button', { name: 'Unlink…' }));
-    await userEvent.click(screen.getByRole('radio', { name: 'sam@example.com' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Sam Rivera' }));
     await userEvent.click(screen.getByRole('button', { name: 'Unlink' }));
     await waitFor(() => expect(screen.queryByTestId('linked')).not.toBeInTheDocument());
     expect(within(row('sam@example.com')).getByText(/3 cards/)).toBeInTheDocument();

@@ -21,7 +21,12 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const httpApi: Api = {
   getMe: () => call('GET', '/me'),
   adminListUsers: async () => (await call<{ users: never[] }>('GET', '/admin/users')).users,
-  adminInviteUser: async (email) => void (await call('POST', '/admin/users', { email })),
+  adminInviteUser: async (input) => void (await call('POST', '/admin/users', input)),
+  adminSetUserName: async (sub, givenName, familyName) =>
+    void (await call('PUT', `/admin/users/${encodeURIComponent(sub)}/name`, {
+      givenName,
+      familyName,
+    })),
   adminSetUserEnabled: async (sub, enabled) =>
     void (await call('PATCH', `/admin/users/${encodeURIComponent(sub)}`, { enabled })),
   adminDeleteUser: async (sub) =>

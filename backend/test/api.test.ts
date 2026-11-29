@@ -37,6 +37,8 @@ function session(): LibrarySession {
   };
 }
 const loginLibraries: string[] = [];
+const named = { givenName: 'Test', familyName: 'User' };
+
 const library: LibraryClient = {
   async login({ pin }, libraryId) {
     loginLibraries.push(libraryId);
@@ -474,21 +476,22 @@ describe('bad credentials', () => {
 
     it('forbids every admin route for everyone else', async () => {
       const s = setup();
-      const u = await asAdmin(s, 'POST', '/api/admin/users', { email: 'x@example.com' });
+      const u = await asAdmin(s, 'POST', '/api/admin/users', { ...named, email: 'x@example.com' });
       const sub = u.json.user.sub as string;
       for (const [m, p] of [
         ['GET', '/api/admin/users'],
         ['POST', '/api/admin/users'],
         ['PATCH', `/api/admin/users/${sub}`],
         ['DELETE', `/api/admin/users/${sub}`],
+        ['PUT', `/api/admin/users/${sub}/name`],
         ['POST', '/api/admin/libraries/aclibrary/check'],
       ] as const) {
-        expect((await s.call('u1', m, p, { email: 'y@example.com', enabled: false })).status).toBe(
-          403,
-        );
+        const body = { email: 'y@example.com', enabled: false, givenName: 'A', familyName: 'B' };
+        expect((await s.call('u1', m, p, body)).status).toBe(403);
       }
       expect(s.users.users).toHaveLength(1);
       expect(s.users.users[0]!.enabled).toBe(true);
+      expect(s.users.users[0]).toMatchObject({ givenName: 'Test', familyName: 'User' });
     });
 
     describe('library check', () => {
@@ -539,13 +542,17 @@ describe('bad credentials', () => {
 
     it('invites, lists with card counts, disables and re-enables', async () => {
       const s = setup();
-      const bad = await asAdmin(s, 'POST', '/api/admin/users', { email: 'nope' });
+      const bad = await asAdmin(s, 'POST', '/api/admin/users', { ...named, email: 'nope' });
       expect(bad.status).toBe(400);
-      const inv = await asAdmin(s, 'POST', '/api/admin/users', { email: ' Kid@Example.com ' });
+      const inv = await asAdmin(s, 'POST', '/api/admin/users', {
+        ...named,
+        email: ' Kid@Example.com ',
+      });
       expect(inv.status).toBe(201);
       expect(inv.json.user.email).toBe('kid@example.com');
       expect(
-        (await asAdmin(s, 'POST', '/api/admin/users', { email: 'kid@example.com' })).status,
+        (await asAdmin(s, 'POST', '/api/admin/users', { ...named, email: 'kid@example.com' }))
+          .status,
       ).toBe(409);
       const sub = inv.json.user.sub as string;
       await s.call(sub, 'POST', '/api/accounts', newAccount);
@@ -561,12 +568,56 @@ describe('bad credentials', () => {
       expect(s.users.users[0]!.enabled).toBe(true);
     });
 
+    it('requires a first and last name to invite', async () => {
+      const s = setup();
+      for (const body of [
+        { email: 'kid@example.com' },
+        { email: 'kid@example.com', givenName: 'Kid' },
+        { email: 'kid@example.com', givenName: '  ', familyName: 'Lee' },
+      ]) {
+        expect((await asAdmin(s, 'POST', '/api/admin/users', body)).status).toBe(400);
+      }
+      expect(s.users.users).toHaveLength(0);
+      const inv = await asAdmin(s, 'POST', '/api/admin/users', {
+        email: 'kid@example.com',
+        givenName: ' Kid ',
+        familyName: 'Lee',
+      });
+      expect(inv.json.user).toMatchObject({ givenName: 'Kid', familyName: 'Lee' });
+    });
+
+    it('sets names on existing users, including the admin, and sorts by last name', async () => {
+      const s = setup();
+      s.users.users.push(
+        { sub: 'admin-sub', email: 'admin@example.com', status: 'CONFIRMED', enabled: true },
+        { sub: 'old', email: 'aaa@example.com', status: 'CONFIRMED', enabled: true },
+      );
+      await asAdmin(s, 'POST', '/api/admin/users', {
+        email: 'z@example.com',
+        givenName: 'Zed',
+        familyName: 'Adams',
+      });
+      const put = (sub: string, body: unknown) =>
+        asAdmin(s, 'PUT', `/api/admin/users/${sub}/name`, body);
+      expect((await put('admin-sub', { givenName: 'Ann', familyName: 'Baker' })).status).toBe(200);
+      expect((await put('old', { givenName: '', familyName: 'X' })).status).toBe(400);
+      expect((await put('nobody', { givenName: 'A', familyName: 'B' })).status).toBe(404);
+      const list = (await asAdmin(s, 'GET', '/api/admin/users')).json.users;
+      expect(list.map((u: { email: string }) => u.email)).toEqual([
+        'z@example.com',
+        'admin@example.com',
+        'aaa@example.com',
+      ]);
+      expect(list[1]).toMatchObject({ givenName: 'Ann', familyName: 'Baker', isSelf: true });
+      expect(list[2].givenName).toBeUndefined();
+    });
+
     it("deletes a user's data and credentials but nobody else's", async () => {
       const s = setup();
-      const a = (await asAdmin(s, 'POST', '/api/admin/users', { email: 'a@example.com' })).json.user
-        .sub as string;
-      const b = (await asAdmin(s, 'POST', '/api/admin/users', { email: 'b@example.com' })).json.user
-        .sub as string;
+      const a = (await asAdmin(s, 'POST', '/api/admin/users', { ...named, email: 'a@example.com' }))
+        .json.user.sub as string;
+      const b = (await asAdmin(s, 'POST', '/api/admin/users', { ...named, email: 'b@example.com' }))
+        .json.user.sub as string;
       for (const sub of [a, b]) {
         await s.call(sub, 'POST', '/api/accounts', newAccount);
         await s.call(sub, 'PUT', '/api/prefs', DEFAULT_PREFS);
@@ -585,7 +636,8 @@ describe('bad credentials', () => {
       async function linked() {
         const s = setup();
         const invite = async (email: string) =>
-          (await asAdmin(s, 'POST', '/api/admin/users', { email })).json.user.sub as string;
+          (await asAdmin(s, 'POST', '/api/admin/users', { ...named, email })).json.user
+            .sub as string;
         const a = await invite('a@example.com');
         const b = await invite('b@example.com');
         const cardA = (await s.call(a, 'POST', '/api/accounts', newAccount)).json.account

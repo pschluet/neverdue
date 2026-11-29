@@ -64,7 +64,11 @@ export interface Me {
   email: string;
   isAdmin: boolean;
 }
-export interface AdminUser {
+export interface PersonName {
+  givenName?: string;
+  familyName?: string;
+}
+export interface AdminUser extends PersonName {
   sub: string;
   email: string;
   /** Cognito status; FORCE_CHANGE_PASSWORD means invited but never signed in. */
@@ -74,13 +78,14 @@ export interface AdminUser {
   cardCount: number;
   isSelf: boolean;
   /** Shares cards and checkouts with this user; alert settings stay separate. */
-  linkedWith?: { sub: string; email: string } | null;
+  linkedWith?: ({ sub: string; email: string } & PersonName) | null;
 }
 
 export interface Api {
   getMe(): Promise<Me>;
   adminListUsers(): Promise<AdminUser[]>;
-  adminInviteUser(email: string): Promise<void>;
+  adminInviteUser(input: { email: string; givenName: string; familyName: string }): Promise<void>;
+  adminSetUserName(sub: string, givenName: string, familyName: string): Promise<void>;
   adminSetUserEnabled(sub: string, enabled: boolean): Promise<void>;
   adminDeleteUser(sub: string): Promise<void>;
   adminLinkUsers(sub: string, partner: string): Promise<void>;

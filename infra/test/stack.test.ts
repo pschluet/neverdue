@@ -91,7 +91,11 @@ describe('NeverdueStack', () => {
     const cognito = (fn: string) =>
       statementsFor(fn).filter((s) => [s.Action].flat().some((a) => a.startsWith('cognito-idp:')));
     expect(actionsOf(cognito('Api'))).toEqual(
-      expect.arrayContaining(['cognito-idp:AdminCreateUser', 'cognito-idp:AdminDeleteUser']),
+      expect.arrayContaining([
+        'cognito-idp:AdminCreateUser',
+        'cognito-idp:AdminDeleteUser',
+        'cognito-idp:AdminUpdateUserAttributes',
+      ]),
     );
     expect(JSON.stringify(cognito('Api'))).toContain('UserPool');
     expect(JSON.stringify(cognito('Api'))).not.toContain('"*"');
