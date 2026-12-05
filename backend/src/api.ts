@@ -435,9 +435,11 @@ export function createApi(deps: ApiDeps) {
       if (now().getTime() - last < REFRESH_COOLDOWN_MS) {
         return json(429, { error: 'Please wait a few minutes before refreshing again.' });
       }
-      await deps.repo.putState(owner, { lastManualRefreshAt: now().toISOString() });
+      const startedAt = now().toISOString();
+      await deps.repo.putState(owner, { lastManualRefreshAt: startedAt });
       await deps.invokeScraper({ sub: owner });
-      return json(202, { ok: true });
+      // The scrape runs in the background; clients poll /loans until lastAttemptAt passes this.
+      return json(202, { ok: true, startedAt });
     }
 
     if (root === 'prefs' && !id) {

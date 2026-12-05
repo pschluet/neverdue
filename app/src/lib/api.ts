@@ -45,7 +45,7 @@ export const httpApi: Api = {
   deleteAccount: async (id) => void (await call('DELETE', `/accounts/${id}`)),
   renew: async (id, checkoutIds) =>
     (await call<{ results: never[] }>('POST', `/accounts/${id}/renew`, { checkoutIds })).results,
-  refresh: async () => void (await call('POST', '/refresh')),
+  refresh: () => call('POST', '/refresh'),
   getPrefs: () => call('GET', '/prefs'),
   putPrefs: async (prefs) => void (await call('PUT', '/prefs', prefs)),
   addPushSubscription: async (sub) => void (await call('POST', '/push-subscriptions', sub)),

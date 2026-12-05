@@ -19,6 +19,7 @@ export async function storeSnapshot(
     ...account,
     fees,
     lastRefreshedAt: now.toISOString(),
+    lastAttemptAt: now.toISOString(),
     lastError: undefined,
     needsAttention: undefined,
   });
@@ -45,6 +46,7 @@ export async function refreshAccount(
     const badCreds = e instanceof LoginError && e.kind === 'bad-credentials';
     await deps.repo.putAccount(sub, {
       ...account,
+      lastAttemptAt: new Date().toISOString(),
       lastError: badCreds
         ? 'Sign-in failed. Check the card number and PIN.'
         : 'Could not reach the library. Will retry on the next refresh.',

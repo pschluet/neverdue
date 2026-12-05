@@ -74,6 +74,8 @@ export interface LibraryAccount {
   maskedCard: string;
   libraryAccountId?: number;
   lastRefreshedAt?: string;
+  /** When the scraper last tried this card, whether it succeeded or not. */
+  lastAttemptAt?: string;
   lastError?: string;
   /** Set after a bad-credentials sign-in; the scraper skips the account until the PIN is updated. */
   needsAttention?: boolean;

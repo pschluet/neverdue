@@ -7,6 +7,8 @@ export interface Account {
   displayName: string;
   maskedCard: string;
   lastRefreshedAt?: string;
+  /** When the server last tried this card, whether it succeeded or not. */
+  lastAttemptAt?: string;
   lastError?: string;
   needsAttention?: boolean;
   fees: Fees;
@@ -100,7 +102,8 @@ export interface Api {
   updateAccount(id: string, patch: { displayName?: string; pin?: string }): Promise<Account>;
   deleteAccount(id: string): Promise<void>;
   renew(accountId: string, checkoutIds: string[]): Promise<RenewResult[]>;
-  refresh(): Promise<void>;
+  /** Starts a background refresh of every card; resolves with when it started. */
+  refresh(): Promise<{ startedAt: string }>;
   getPrefs(): Promise<{ prefs: Prefs | null; defaults: Prefs }>;
   putPrefs(prefs: Prefs): Promise<void>;
   addPushSubscription(sub: PushSubscriptionJson): Promise<void>;
