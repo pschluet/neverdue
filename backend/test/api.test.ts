@@ -345,7 +345,9 @@ describe('api', () => {
 
   it('rate-limits manual refresh per user', async () => {
     const { call, tick, invoked } = setup();
-    expect((await call('u1', 'POST', '/api/refresh')).status).toBe(202);
+    const first = await call('u1', 'POST', '/api/refresh');
+    expect(first.status).toBe(202);
+    expect(Date.parse(first.json.startedAt)).not.toBeNaN();
     expect((await call('u1', 'POST', '/api/refresh')).status).toBe(429);
     expect((await call('u2', 'POST', '/api/refresh')).status).toBe(202);
     tick(REFRESH_COOLDOWN_MS + 1);
@@ -374,6 +376,8 @@ describe('api', () => {
     const accounts = await s.repo.listAccounts('u1');
     expect(accounts.filter((a) => a.lastError)).toHaveLength(1);
     expect(accounts.filter((a) => !a.lastError)).toHaveLength(1);
+    // Both were tried, so a client waiting on the refresh knows it's finished.
+    expect(accounts.every((a) => a.lastAttemptAt)).toBe(true);
     expect([a1, a2]).toHaveLength(2);
   });
 });

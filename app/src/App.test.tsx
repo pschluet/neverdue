@@ -60,6 +60,62 @@ describe('Checkouts', () => {
     expect(screen.getByRole('button', { name: 'Renew Project Hail Mary' })).toBeDisabled();
   });
 
+  it('keeps checking after Refresh until every card has been refreshed', async () => {
+    const startedAt = '2026-12-05T12:00:00.000Z';
+    const stale: LoansResponse = {
+      accounts: [
+        { id: 'a1', displayName: 'One', maskedCard: '1', fees: { total: 0, items: [] } },
+        { id: 'a2', displayName: 'Two', maskedCard: '2', fees: { total: 0, items: [] } },
+        // Paused cards are skipped by the server, so they must not hold up the refresh.
+        {
+          id: 'a3',
+          displayName: 'Paused',
+          maskedCard: '3',
+          needsAttention: true,
+          lastError: 'Sign-in failed.',
+          fees: { total: 0, items: [] },
+        },
+      ],
+      loans: [],
+    };
+    const later = '2026-12-05T12:00:05.000Z';
+    const partly = structuredClone(stale);
+    partly.accounts[0]!.lastAttemptAt = later;
+    const done = structuredClone(partly);
+    done.accounts[1]!.lastAttemptAt = later;
+    const getLoans = vi
+      .fn()
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValueOnce(partly)
+      .mockResolvedValue(done);
+    const api = { refresh: async () => ({ startedAt }), getLoans } as unknown as Api;
+    const reload = vi.fn(async () => {});
+    render(<Checkouts data={stale} api={api} reload={reload} pollMs={5} />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    expect(getLoans).toHaveBeenCalledTimes(3);
+    // Reloaded each time more cards finished: 0 done, 1 done, 2 done.
+    expect(reload).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(/Refreshing your cards/)).not.toBeInTheDocument();
+  });
+
+  it('says so when a refresh is still running after the wait', async () => {
+    const data: LoansResponse = {
+      accounts: [{ id: 'a1', displayName: 'One', maskedCard: '1', fees: { total: 0, items: [] } }],
+      loans: [],
+    };
+    const api = {
+      refresh: async () => ({ startedAt: '2026-12-05T12:00:00.000Z' }),
+      getLoans: async () => data,
+    } as unknown as Api;
+    const reload = vi.fn(async () => {});
+    render(<Checkouts data={data} api={api} reload={reload} pollMs={5} pollLimitMs={20} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText(/Still refreshing/)).toBeInTheDocument();
+    expect(reload).toHaveBeenCalled();
+  });
+
   it('prompts to add a card when there are none', () => {
     const data: LoansResponse = { accounts: [], loans: [] };
     render(<Checkouts data={data} api={{} as Api} reload={async () => {}} />);

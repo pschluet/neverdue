@@ -316,7 +316,19 @@ export function createMockServices(): Services {
       });
       return wait(results);
     },
-    refresh: async () => void (await wait(0)),
+    refresh: async () => {
+      const startedAt = new Date().toISOString();
+      // Like the real scraper: the cards update a moment later, paused ones are skipped.
+      setTimeout(() => {
+        const at = new Date().toISOString();
+        for (const a of accounts) {
+          if (a.needsAttention) continue;
+          a.lastAttemptAt = at;
+          if (!a.lastError) a.lastRefreshedAt = at;
+        }
+      }, 1500);
+      return wait({ startedAt });
+    },
     getPrefs: () => wait({ prefs, defaults }),
     putPrefs: async (p) => void ((prefs = p), await wait(0)),
     addPushSubscription: async () => void (await wait(0)),

@@ -8,11 +8,17 @@ export function Checkouts({
   api,
   reload,
   today = todayISO(),
+  pollMs = 3000,
+  pollLimitMs = 90_000,
 }: {
   data: LoansResponse | null;
   api: Api;
   reload: () => Promise<void>;
   today?: string;
+  /** How often to check for a background refresh finishing; shorter in tests. */
+  pollMs?: number;
+  /** When to stop waiting on a background refresh and say it's still going. */
+  pollLimitMs?: number;
 }) {
   const [filter, setFilter] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, RenewResult>>({});
@@ -60,9 +66,30 @@ export function Checkouts({
     setRefreshing(true);
     setNote(null);
     try {
-      await api.refresh();
-      setNote('Refreshing — this takes a few seconds.');
-      setTimeout(() => void reload().then(() => setNote(null)), 8000);
+      const { startedAt } = await api.refresh();
+      setNote('Refreshing your cards — this can take a minute.');
+      // The scrape runs in the background, so poll until every card has been tried.
+      let finished = -1;
+      for (let waited = 0; waited < pollLimitMs; waited += pollMs) {
+        await new Promise((r) => setTimeout(r, pollMs));
+        const latest = await api.getLoans().catch(() => null);
+        if (!latest) continue;
+        const pending = latest.accounts.filter(
+          (a) => !a.needsAttention && (a.lastAttemptAt ?? '') < startedAt,
+        );
+        const done = latest.accounts.length - pending.length;
+        // Show cards as they land, not only at the end.
+        if (done !== finished) {
+          finished = done;
+          await reload();
+        }
+        if (pending.length === 0) {
+          setNote(null);
+          return;
+        }
+      }
+      await reload();
+      setNote('Still refreshing — some cards haven’t updated yet. Check back in a minute.');
     } catch (e) {
       setNote((e as Error).message);
     } finally {
